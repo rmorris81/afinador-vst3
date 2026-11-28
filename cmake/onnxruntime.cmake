@@ -1,6 +1,6 @@
 # ONNX Runtime (MIT) para correr el detector de tono SwiftF0.
 # - AFINADOR_ONNXRUNTIME_DIR: carpeta con include/ y lib/ (opcional)
-# - En macOS, si no se indica, se descarga la versión oficial y se arma un binario universal
+# - En macOS, si no se indica, se descarga el paquete oficial de NuGet y se arma un binario universal
 #   (scripts/fetch-onnxruntime-macos.sh).
 # - Sin ONNX Runtime el plugin compila igual, pero sin detector (solo para pruebas).
 
