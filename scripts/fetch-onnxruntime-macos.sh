@@ -1,31 +1,45 @@
 #!/usr/bin/env bash
 # Descarga ONNX Runtime para macOS y deja una versión universal (arm64 + x86_64).
 # Uso: scripts/fetch-onnxruntime-macos.sh VERSION DESTINO
-# Si el release trae paquete universal2 lo usa; si no, une arm64 y x86_64 con lipo.
+# Busca los paquetes en el release oficial: usa el universal2 si existe;
+# si no, une arm64 y x86_64 con lipo.
 set -euo pipefail
 VER="${1:-1.20.1}"
 DEST="${2:-third_party/onnxruntime}"
-BASE="https://github.com/microsoft/onnxruntime/releases/download/v${VER}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-fetch() { curl -fsSL --retry 3 -o "$TMP/$1" "$BASE/$1"; }
+AUTH=()
+if [ -n "${GITHUB_TOKEN:-}" ]; then AUTH=(-H "Authorization: Bearer ${GITHUB_TOKEN}"); fi
+curl -fsSL --retry 3 ${AUTH[@]+"${AUTH[@]}"} -H "Accept: application/vnd.github+json" \
+    "https://api.github.com/repos/microsoft/onnxruntime/releases/tags/v${VER}" -o "$TMP/release.json"
+URLS=$(python3 -c "
+import json,sys
+r=json.load(open('$TMP/release.json'))
+for a in r.get('assets',[]):
+    n=a['name']
+    if 'osx' in n and n.endswith('.tgz'): print(a['browser_download_url'])
+")
+echo "Paquetes macOS en v${VER}:"; echo "$URLS"
+
+pick() { echo "$URLS" | grep -E "$1" | head -1; }
+get() { local url="$1"; local out="$TMP/$(basename "$url")"; curl -fsSL --retry 3 -o "$out" "$url"; mkdir -p "$TMP/x"; tar xzf "$out" -C "$TMP/x"; echo "$TMP/x/$(basename "$url" .tgz)"; }
 
 mkdir -p "$DEST"
-if fetch "onnxruntime-osx-universal2-${VER}.tgz" 2>/dev/null; then
-    tar xzf "$TMP/onnxruntime-osx-universal2-${VER}.tgz" -C "$TMP"
-    cp -R "$TMP/onnxruntime-osx-universal2-${VER}/." "$DEST/"
+LIB="libonnxruntime.${VER}.dylib"
+U=$(pick 'osx-universal2-')
+if [ -n "$U" ]; then
+    D=$(get "$U"); cp -R "$D/." "$DEST/"
 else
-    echo "Sin paquete universal2; uniendo arm64 y x86_64"
-    fetch "onnxruntime-osx-arm64-${VER}.tgz"
-    fetch "onnxruntime-osx-x86_64-${VER}.tgz"
-    tar xzf "$TMP/onnxruntime-osx-arm64-${VER}.tgz" -C "$TMP"
-    tar xzf "$TMP/onnxruntime-osx-x86_64-${VER}.tgz" -C "$TMP"
-    A="$TMP/onnxruntime-osx-arm64-${VER}"
-    X="$TMP/onnxruntime-osx-x86_64-${VER}"
-    cp -R "$A/." "$DEST/"
-    LIB="libonnxruntime.${VER}.dylib"
-    lipo -create "$A/lib/$LIB" "$X/lib/$LIB" -output "$DEST/lib/$LIB"
+    A=$(pick 'osx-arm64-'); X=$(pick 'osx-x86_64-')
+    [ -n "$A" ] || { echo "No hay paquete osx-arm64 en v${VER}"; exit 1; }
+    DA=$(get "$A"); cp -R "$DA/." "$DEST/"
+    if [ -n "$X" ]; then
+        DX=$(get "$X")
+        lipo -create "$DA/lib/$LIB" "$DX/lib/$LIB" -output "$DEST/lib/$LIB"
+    else
+        echo "Aviso: sin paquete x86_64, la librería queda solo para Apple Silicon"
+    fi
 fi
-lipo -info "$DEST/lib/libonnxruntime.${VER}.dylib"
+lipo -info "$DEST/lib/$LIB"
 echo "ONNX Runtime listo en $DEST"

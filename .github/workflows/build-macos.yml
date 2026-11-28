@@ -20,6 +20,8 @@ jobs:
           key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
 
       - name: Configurar (binario universal arm64 + x86_64)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DAFINADOR_BUILD_TESTS=ON
 
       - name: Compilar
