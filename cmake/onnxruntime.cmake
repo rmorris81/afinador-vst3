@@ -1,17 +1,23 @@
 # ONNX Runtime (MIT) para correr el detector de tono SwiftF0.
 # - AFINADOR_ONNXRUNTIME_DIR: carpeta con include/ y lib/ (opcional)
-# - En macOS, si no se indica, se descarga la versión universal2 oficial.
+# - En macOS, si no se indica, se descarga la versión oficial y se arma un binario universal
+#   (scripts/fetch-onnxruntime-macos.sh).
 # - Sin ONNX Runtime el plugin compila igual, pero sin detector (solo para pruebas).
 
 set(AFINADOR_ORT_VERSION "1.20.1")
 set(AFINADOR_ONNXRUNTIME_DIR "" CACHE PATH "Carpeta de ONNX Runtime (include/ y lib/)")
 
 if(NOT AFINADOR_ONNXRUNTIME_DIR AND APPLE)
-    FetchContent_Declare(onnxruntime_bin
-        URL https://github.com/microsoft/onnxruntime/releases/download/v${AFINADOR_ORT_VERSION}/onnxruntime-osx-universal2-${AFINADOR_ORT_VERSION}.tgz
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-    FetchContent_MakeAvailable(onnxruntime_bin)
-    set(AFINADOR_ONNXRUNTIME_DIR "${onnxruntime_bin_SOURCE_DIR}")
+    set(_ort_dest "${CMAKE_BINARY_DIR}/onnxruntime-${AFINADOR_ORT_VERSION}")
+    if(NOT EXISTS "${_ort_dest}/lib/libonnxruntime.${AFINADOR_ORT_VERSION}.dylib")
+        execute_process(
+            COMMAND bash "${CMAKE_CURRENT_LIST_DIR}/../scripts/fetch-onnxruntime-macos.sh" ${AFINADOR_ORT_VERSION} "${_ort_dest}"
+            RESULT_VARIABLE _ort_res)
+        if(NOT _ort_res EQUAL 0)
+            message(FATAL_ERROR "No pude descargar ONNX Runtime ${AFINADOR_ORT_VERSION}")
+        endif()
+    endif()
+    set(AFINADOR_ONNXRUNTIME_DIR "${_ort_dest}")
 endif()
 
 if(AFINADOR_ONNXRUNTIME_DIR)
