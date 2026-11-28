@@ -10,7 +10,7 @@
 struct CorrectorSettings
 {
     int key = 0;                  // 0 = Do ... 11 = Si
-    int scale = 0;                // 0 cromática, 1 mayor, 2 menor
+    int scale = 0;                // ver kScaleNames
     float retuneMs = 15.0f;       // 0 = instantáneo (efecto robótico)
     float humanize = 0.0f;        // 0..1: más lento en notas sostenidas
     float vibrato = 1.0f;         // 0..1: cuánto del vibrato natural se conserva
@@ -28,7 +28,8 @@ public:
     }
 
     // Devuelve el desplazamiento en semitonos para este cuadro.
-    float process (float hz, float confidence, const CorrectorSettings& s, float dt)
+    // forcedTarget > 0: nota elegida a mano en la vista gráfica (MIDI, puede tener cents).
+    float process (float hz, float confidence, const CorrectorSettings& s, float dt, float forcedTarget = 0.0f)
     {
         const bool voiced = hz > 40.0f && confidence >= s.confidenceThreshold;
         lastDetectedMidi = voiced ? hzToMidi (hz) : 0.0f;
@@ -42,13 +43,14 @@ public:
             smoothMidi = (gain < 0.05f) ? midi : smoothMidi + aSmooth * (midi - smoothMidi);
 
             const float reference = s.vibrato * smoothMidi + (1.0f - s.vibrato) * midi;
-            const int note = nearestNote (reference, s);
+            const bool forced = forcedTarget > 0.0f;
+            const int note = forced ? (int) std::lround (forcedTarget * 100.0f) : nearestNote (reference, s) * 100;
             sustain = (note == lastNote) ? sustain + dt : 0.0f;
             lastNote = note;
-            targetMidi = (float) note;
+            targetMidi = forced ? forcedTarget : (float) (note / 100);
 
-            float wanted = (float) note - reference;
-            if (std::abs (wanted) * 100.0f < s.toleranceCents)
+            float wanted = targetMidi - reference;
+            if (! forced && std::abs (wanted) * 100.0f < s.toleranceCents)
                 wanted = 0.0f;
 
             const float tau = s.retuneMs * 0.001f * (1.0f + 4.0f * s.humanize * std::fmin (sustain / 0.5f, 1.0f));
@@ -78,15 +80,35 @@ public:
 
     static float hzToMidi (float hz) { return 69.0f + 12.0f * std::log2 (hz / 440.0f); }
 
+    static constexpr int kNumScales = 6;
+    static const std::array<bool, 12>& scaleMask (int scale)
+    {
+        static constexpr std::array<std::array<bool, 12>, kNumScales> scales {{
+            {{ 1,1,1,1,1,1,1,1,1,1,1,1 }},   // cromática
+            {{ 1,0,1,0,1,1,0,1,0,1,0,1 }},   // mayor
+            {{ 1,0,1,1,0,1,0,1,1,0,1,0 }},   // menor natural
+            {{ 1,0,1,0,1,0,0,1,0,1,0,0 }},   // pentatónica mayor
+            {{ 1,0,0,1,0,1,0,1,0,0,1,0 }},   // pentatónica menor
+            {{ 1,0,0,1,0,1,1,1,0,0,1,0 }},   // blues
+        }};
+        return scales[(size_t) (scale < 0 || scale >= kNumScales ? 0 : scale)];
+    }
+
+    static bool inScale (int midi, int key, int scale)
+    {
+        return scaleMask (scale)[(size_t) (((midi - key) % 12 + 12) % 12)];
+    }
+
+    static int nearestNote (float midi, int key, int scale)
+    {
+        CorrectorSettings s; s.key = key; s.scale = scale;
+        return nearestNote (midi, s);
+    }
+
 private:
     static int nearestNote (float midi, const CorrectorSettings& s)
     {
-        static constexpr std::array<std::array<bool, 12>, 3> scales {{
-            {{ 1,1,1,1,1,1,1,1,1,1,1,1 }},
-            {{ 1,0,1,0,1,1,0,1,0,1,0,1 }},
-            {{ 1,0,1,1,0,1,0,1,1,0,1,0 }},
-        }};
-        const auto& sc = scales[(size_t) (s.scale < 0 || s.scale > 2 ? 0 : s.scale)];
+        const auto& sc = scaleMask (s.scale);
         const int base = (int) std::floor (midi);
         int best = base;
         float bestDist = 1.0e9f;

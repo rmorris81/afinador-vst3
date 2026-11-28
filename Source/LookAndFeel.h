@@ -12,6 +12,8 @@ namespace Palette
     inline const juce::Colour accent       { 0xffcfe0ff };
     inline const juce::Colour accentDim    { 0xff5d7bb3 };
     inline const juce::Colour track        { 0xff232838 };
+    inline const juce::Colour raised       { 0xff262c3a };
+    inline const juce::Colour grid         { 0xff171b24 };
 }
 
 class AfinadorLookAndFeel : public juce::LookAndFeel_V4
@@ -26,4 +28,9 @@ public:
     juce::Font getComboBoxFont (juce::ComboBox&) override;
     void positionComboBoxText (juce::ComboBox&, juce::Label&) override;
     juce::Label* createSliderTextBox (juce::Slider&) override;
+    void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool highlighted, bool down) override;
+    void drawButtonText (juce::Graphics&, juce::TextButton&, bool highlighted, bool down) override;
+    void drawLinearSlider (juce::Graphics&, int x, int y, int width, int height, float sliderPos,
+                           float minPos, float maxPos, juce::Slider::SliderStyle, juce::Slider&) override;
+    juce::Font getPopupMenuFont() override;
 };

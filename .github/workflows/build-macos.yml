@@ -68,15 +68,18 @@ jobs:
           name: Afinador-macOS
           path: Afinador-macOS.zip
 
-      - name: Publicar versión de prueba (rama main)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Publicar versión de prueba (rama main o pull request del mismo repositorio)
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -e
           TAG="v$(grep -Eo 'project\(Afinador VERSION [0-9.]+' CMakeLists.txt | awk '{print $3}')"
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$TARGET_SHA" --prerelease \
               --title "Afinador $TAG (prueba)" \
               --notes "Versión de prueba para macOS 13.3 o superior (Apple Silicon e Intel). Instrucciones de instalación en el README."
           fi

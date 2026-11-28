@@ -17,6 +17,61 @@ AfinadorLookAndFeel::AfinadorLookAndFeel()
     setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
     setColour (Slider::textBoxBackgroundColourId, Colours::transparentBlack);
     setColour (Label::textColourId, Palette::text);
+    setColour (TooltipWindow::backgroundColourId, Palette::raised);
+    setColour (TooltipWindow::textColourId, Palette::text);
+    setColour (TooltipWindow::outlineColourId, Palette::panelLine);
+    setColour (TextButton::textColourOffId, Palette::textDim.brighter (0.2f));
+    setColour (TextButton::textColourOnId, Palette::text);
+    setColour (AlertWindow::backgroundColourId, Palette::panel);
+    setColour (AlertWindow::textColourId, Palette::text);
+    setColour (AlertWindow::outlineColourId, Palette::panelLine);
+}
+
+void AfinadorLookAndFeel::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool highlighted, bool down)
+{
+    auto r = b.getLocalBounds().toFloat().reduced (0.5f);
+    const bool on = b.getToggleState();
+    if (on)
+    {
+        ColourGradient grad (Palette::raised.brighter (0.15f), r.getCentreX(), r.getY(),
+                             Palette::raised.darker (0.2f), r.getCentreX(), r.getBottom(), false);
+        g.setGradientFill (grad);
+    }
+    else
+    {
+        g.setColour (Palette::panel.brighter (highlighted ? 0.06f : 0.0f).darker (down ? 0.2f : 0.0f));
+    }
+    g.fillRoundedRectangle (r, 7.0f);
+    g.setColour (on ? Palette::accentDim.withAlpha (0.6f) : Palette::panelLine);
+    g.drawRoundedRectangle (r, 7.0f, 1.0f);
+}
+
+void AfinadorLookAndFeel::drawButtonText (Graphics& g, TextButton& b, bool highlighted, bool)
+{
+    g.setFont (Font (FontOptions (15.0f)));
+    g.setColour (b.getToggleState() || highlighted ? Palette::text : Palette::textDim.brighter (0.2f));
+    g.drawText (b.getButtonText(), b.getLocalBounds().reduced (6, 0), Justification::centred);
+}
+
+void AfinadorLookAndFeel::drawLinearSlider (Graphics& g, int x, int y, int width, int height, float sliderPos,
+                                            float, float, Slider::SliderStyle, Slider&)
+{
+    const float cy = (float) y + (float) height * 0.5f;
+    auto track = Rectangle<float> ((float) x, cy - 1.5f, (float) width, 3.0f);
+    g.setColour (Palette::track);
+    g.fillRoundedRectangle (track, 1.5f);
+    g.setColour (Palette::accent.withAlpha (0.85f));
+    g.fillRoundedRectangle (track.withRight (sliderPos), 1.5f);
+    const auto thumb = Rectangle<float> (14.0f, 14.0f).withCentre ({ sliderPos, cy });
+    g.setColour (Palette::accentDim.withAlpha (0.35f));
+    g.fillEllipse (thumb.expanded (4.0f));
+    g.setColour (Palette::accent);
+    g.fillEllipse (thumb);
+}
+
+Font AfinadorLookAndFeel::getPopupMenuFont()
+{
+    return Font (FontOptions (15.0f));
 }
 
 void AfinadorLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int width, int height,

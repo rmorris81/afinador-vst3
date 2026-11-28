@@ -12,12 +12,19 @@ namespace
         return String (noteNames[((m % 12) + 12) % 12]);
     }
 
-    void drawSectionTitle (Graphics& g, const String& text, Rectangle<int> area)
+    struct Preset
     {
-        g.setColour (Palette::textDim);
-        g.setFont (Font (FontOptions (13.0f)).withExtraKerningFactor (0.12f));
-        g.drawText (text, area, Justification::centredLeft);
-    }
+        const char* name;
+        float retune, humanize, vibrato, tolerance;
+    };
+    const Preset kPresets[] = {
+        { "Voz natural",      40.0f, 45.0f, 100.0f, 10.0f },
+        { "Voz moderna",      15.0f, 25.0f,  80.0f,  0.0f },
+        { "Pop brillante",     8.0f, 15.0f,  60.0f,  0.0f },
+        { "Correcci" "\xc3\xb3" "n sutil", 90.0f, 60.0f, 100.0f, 20.0f },
+        { "Coros",            25.0f, 30.0f,  70.0f,  5.0f },
+        { "Efecto rob" "\xc3\xb3" "tico",   0.0f,  0.0f,   0.0f,  0.0f },
+    };
 }
 
 // ================= TuneDisplay =================
@@ -128,131 +135,377 @@ void TuneDisplay::drawDial (Graphics& g, Rectangle<float> r)
     g.drawText (voiced ? String (shownCents, 1) + " ct" : String ("sin voz"),
                 r.withSizeKeepingCentre (radius, radius * 0.2f).translated (0, radius * 0.28f), Justification::centred);
     g.setFont (Font (FontOptions (radius * 0.09f)).withExtraKerningFactor (0.15f));
-    g.drawText ("AFINACION", r.withSizeKeepingCentre (radius, radius * 0.2f).translated (0, radius * 0.62f), Justification::centred);
+    g.drawText (CharPointer_UTF8 ("AFINACI\xc3\x93N"), r.withSizeKeepingCentre (radius, radius * 0.2f).translated (0, radius * 0.62f), Justification::centred);
 }
 
-// ================= LabeledKnob =================
+// ================= AdvancedPage =================
 
-LabeledKnob::LabeledKnob (const String& t) : title (t)
+AdvancedPage::AdvancedPage (AfinadorProcessor& p) : processor (p)
 {
-    slider.setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
-    slider.setTextBoxStyle (Slider::TextBoxBelow, false, 90, 22);
-    addAndMakeVisible (slider);
+    for (auto* k : { &sensitivity, &vibrato, &formant, &mix })
+        addAndMakeVisible (k);
+    startTimerHz (4);
 }
 
-void LabeledKnob::resized()
+void AdvancedPage::resized()
 {
-    slider.setBounds (getLocalBounds().withTrimmedTop (24));
+    auto r = getLocalBounds().reduced (28, 24);
+    auto knobs = r.removeFromTop (jmin (190, r.getHeight() / 2));
+    const int w = knobs.getWidth() / 4;
+    for (auto* k : { &sensitivity, &vibrato, &formant, &mix })
+        k->setBounds (knobs.removeFromLeft (w).withSizeKeepingCentre (jmin (150, w), knobs.getHeight()));
+    r.removeFromTop (20);
+    infoArea = r.removeFromLeft (r.getWidth() / 2 - 10);
+    r.removeFromLeft (20);
+    helpArea = r;
 }
 
-void LabeledKnob::paint (Graphics& g)
+void AdvancedPage::paint (Graphics& g)
 {
-    g.setColour (Palette::textDim);
-    g.setFont (Font (FontOptions (13.0f)).withExtraKerningFactor (0.12f));
-    g.drawText (title, getLocalBounds().removeFromTop (22), Justification::centred);
+    auto drawCard = [&] (Rectangle<int> area, const String& title, const StringArray& lines)
+    {
+        auto c = area.toFloat();
+        g.setColour (Palette::panel.darker (0.15f));
+        g.fillRoundedRectangle (c, 10.0f);
+        g.setColour (Palette::panelLine);
+        g.drawRoundedRectangle (c.reduced (0.5f), 10.0f, 1.0f);
+        auto inner = area.reduced (18, 14);
+        g.setColour (Palette::text);
+        g.setFont (Font (FontOptions (16.0f)));
+        g.drawText (title, inner.removeFromTop (24), Justification::centredLeft);
+        inner.removeFromTop (6);
+        g.setFont (Font (FontOptions (14.0f)));
+        for (const auto& line : lines)
+        {
+            g.setColour (Palette::textDim.brighter (0.15f));
+            const int h = line.length() > 70 ? 38 : 21;
+            g.drawFittedText (line, inner.removeFromTop (h), Justification::topLeft, 2);
+        }
+    };
+
+    const double latency = processor.getLatencySamples() / jmax (1.0, processor.getSampleRate());
+    const int captured = processor.timeline.length.load();
+    drawCard (infoArea, "Estado", {
+        String ("Detector de tono: ") + (processor.isDetectorReady() ? "SwiftF0 (red neuronal) activo" : "YIN (respaldo)"),
+        "Motor de cambio de tono: Signalsmith Stretch",
+        "Latencia informada al DAW: " + String (latency, 2) + " s (Cubase la compensa sola)",
+        "Captura: " + String (captured * Timeline::kFrameSeconds, 1) + " s   |   Notas editadas: " + String ((int) processor.getNoteEdits().size()),
+        juce::String (juce::CharPointer_UTF8 ("Versi" "\xc3\xb3" "n ")) + String (JucePlugin_VersionString) });
+
+    drawCard (helpArea, juce::String (juce::CharPointer_UTF8 ("C" "\xc3\xb3" "mo usar la vista gr" "\xc3\xa1" "fica")), {
+        juce::String (juce::CharPointer_UTF8 ("1. Inserta Afinador en la pista de voz y reproduce la canci" "\xc3\xb3" "n: las notas se dibujan solas.")),
+        juce::String (juce::CharPointer_UTF8 ("2. Arrastra una nota hacia arriba o abajo. Con Opci" "\xc3\xb3" "n (Alt) se mueve en cents.")),
+        "3. Vuelve a reproducir: el cambio se escucha y se guarda con el proyecto.",
+        juce::String (juce::CharPointer_UTF8 ("Doble clic en una nota la devuelve a autom" "\xc3\xa1" "tico. Clic derecho: m" "\xc3\xa1" "s opciones.")),
+        juce::String (juce::CharPointer_UTF8 ("Rueda: desplazar. Cmd + rueda: zoom. May" "\xc3\xba" "s + rueda: subir o bajar.")) });
 }
 
 // ================= Editor =================
 
 AfinadorEditor::AfinadorEditor (AfinadorProcessor& p)
-    : AudioProcessorEditor (&p), processor (p), display (p)
+    : AudioProcessorEditor (&p), processor (p), tuneDisplay (p), graph (p), advanced (p)
 {
     setLookAndFeel (&lnf);
 
-    addAndMakeVisible (display);
+    // Encabezado
+    tabs.setNames ({ juce::String (juce::CharPointer_UTF8 ("Autom" "\xc3\xa1" "tico")), juce::String (juce::CharPointer_UTF8 ("Gr" "\xc3\xa1" "fico")), "Avanzado" });
+    addAndMakeVisible (tabs);
+    tabs.onChange = [this] (int i) { showPage (i); };
+    for (auto* b : { &undoButton, &redoButton, &settingsButton })
+        addAndMakeVisible (b);
+    undoButton.onClick = [this] { processor.undoManager.undo(); };
+    redoButton.onClick = [this] { processor.undoManager.redo(); };
+    settingsButton.onClick = [this] { showSettingsMenu(); };
 
-    keyBox.addItemList ({ "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, 1);
-    scaleBox.addItemList ({ "Cromatica", "Mayor", "Menor" }, 1);
-    addAndMakeVisible (keyBox);
-    addAndMakeVisible (scaleBox);
+    int id = 1;
+    for (const auto& preset : kPresets)
+        presetBox.addItem (String::fromUTF8 (preset.name), id++);
+    presetBox.setTextWhenNothingSelected ("Presets");
+    presetBox.onChange = [this] { applyPreset (presetBox.getSelectedItemIndex()); };
+    addAndMakeVisible (presetBox);
+
+    // Panel izquierdo
+    attachKnob (retune, ParamIDs::retune, [] (double v) { return String (v, v < 10.0 ? 1 : 0) + " ms"; });
+    attachKnob (tolerance, ParamIDs::tolerance, [] (double v) { return String ((int) std::round (v)) + " ct"; });
+    attachKnob (humanize, ParamIDs::humanize, [] (double v) { return String ((int) std::round (v)) + " %"; });
+    retune.slider.setTooltip (juce::String (juce::CharPointer_UTF8 ("Qu" "\xc3\xa9" " tan r" "\xc3\xa1" "pido se lleva la voz a la nota. 0 ms = efecto rob" "\xc3\xb3" "tico; 20 a 80 ms suena natural.")));
+    tolerance.slider.setTooltip (juce::String (juce::CharPointer_UTF8 ("Desafinaciones menores a este valor (en cents) se dejan como est" "\xc3\xa1" "n.")));
+    humanize.slider.setTooltip (juce::String (juce::CharPointer_UTF8 ("Suaviza la correcci" "\xc3\xb3" "n en las notas largas para que suene menos artificial.")));
+
+    for (int k = 0; k < 12; ++k)
+        keyBox.addItem (GraphView::keyDisplayName (k), k + 1);
+    scaleBox.addItemList ({ juce::String (juce::CharPointer_UTF8 ("Crom" "\xc3\xa1" "tica")), "Mayor", "Menor", juce::String (juce::CharPointer_UTF8 ("Pentat" "\xc3\xb3" "nica mayor")), juce::String (juce::CharPointer_UTF8 ("Pentat" "\xc3\xb3" "nica menor")), "Blues" }, 1);
+    for (auto* c : { (Component*) &keyLabel, (Component*) &scaleLabel, (Component*) &keyBox, (Component*) &scaleBox })
+        addAndMakeVisible (c);
     keyAtt = std::make_unique<ComboAttachment> (p.params, ParamIDs::key, keyBox);
     scaleAtt = std::make_unique<ComboAttachment> (p.params, ParamIDs::scale, scaleBox);
 
-    auto attach = [&] (LabeledKnob& k, const char* id)
+    // Páginas
+    addChildComponent (tuneDisplay);
+    addChildComponent (graph);
+    addChildComponent (advanced);
+    attachKnob (autoVibrato, ParamIDs::vibrato, [] (double v) { return String ((int) std::round (v)) + " %"; });
+    attachKnob (autoFormant, ParamIDs::formant, [] (double v) { return String (v, 1) + " st"; });
+    autoVibrato.setVisible (false);
+    autoFormant.setVisible (false);
+    autoVibrato.slider.setTooltip (juce::String (juce::CharPointer_UTF8 ("Cu" "\xc3\xa1" "nto del vibrato natural de la voz se conserva.")));
+    autoFormant.slider.setTooltip ("Cambia el timbre de la voz sin cambiar la nota.");
+
+    auto attachInner = [&] (LabeledKnob& k, const char* pid, std::function<String (double)> f)
     {
-        addAndMakeVisible (k);
-        sliderAtts.push_back (std::make_unique<SliderAttachment> (p.params, id, k.slider));
+        sliderAtts.push_back (std::make_unique<SliderAttachment> (p.params, pid, k.slider));
+        k.slider.textFromValueFunction = std::move (f);
+        k.slider.updateText();
     };
-    attach (retune, ParamIDs::retune);
-    attach (humanize, ParamIDs::humanize);
-    attach (vibrato, ParamIDs::vibrato);
-    attach (tolerance, ParamIDs::tolerance);
-    attach (formant, ParamIDs::formant);
-    attach (mix, ParamIDs::mix);
+    attachInner (advanced.sensitivity, ParamIDs::sensitivity, [] (double v) { return String ((int) std::round (v)) + " %"; });
+    attachInner (advanced.vibrato, ParamIDs::vibrato, [] (double v) { return String ((int) std::round (v)) + " %"; });
+    attachInner (advanced.formant, ParamIDs::formant, [] (double v) { return String (v, 1) + " st"; });
+    attachInner (advanced.mix, ParamIDs::mix, [] (double v) { return String ((int) std::round (v)) + " %"; });
+    advanced.sensitivity.slider.setTooltip (juce::String (juce::CharPointer_UTF8 ("Confianza m" "\xc3\xad" "nima del detector para considerar que hay voz. S" "\xc3\xba" "belo si corrige ruidos o respiraciones.")));
 
-    retune.slider.textFromValueFunction = [] (double v) { return String (v, v < 10.0 ? 1 : 0) + " ms"; };
-    humanize.slider.textFromValueFunction = [] (double v) { return String ((int) std::round (v)) + " %"; };
-    vibrato.slider.textFromValueFunction = [] (double v) { return String ((int) std::round (v)) + " %"; };
-    tolerance.slider.textFromValueFunction = [] (double v) { return "+/- " + String ((int) std::round (v)) + " ct"; };
-    formant.slider.textFromValueFunction = [] (double v) { return String (v, 1) + " st"; };
-    mix.slider.textFromValueFunction = [] (double v) { return String ((int) std::round (v)) + " %"; };
-    for (auto* k : { &retune, &humanize, &vibrato, &tolerance, &formant, &mix })
-        k->slider.updateText();
+    // Barra inferior
+    correctionButton.setClickingTogglesState (true);
+    correctionButton.setTooltip (juce::String (juce::CharPointer_UTF8 ("Enciende o apaga la correcci" "\xc3\xb3" "n para comparar con la voz original.")));
+    activeAtt = std::make_unique<ButtonAttachment> (p.params, ParamIDs::active, correctionButton);
+    detectKeyButton.setTooltip (juce::String (juce::CharPointer_UTF8 ("Analiza lo capturado en la vista gr" "\xc3\xa1" "fica y elige la tonalidad y escala.")));
+    detectKeyButton.onClick = [this]
+    {
+        const auto result = graph.detectKey();
+        statusText = result.isEmpty() ? String (juce::String (juce::CharPointer_UTF8 ("Reproduce la canci" "\xc3\xb3" "n primero para poder detectar la tonalidad")))
+                                      : "Tonalidad detectada: " + result;
+        statusUntil = Time::getMillisecondCounterHiRes() + 5000.0;
+        repaint();
+    };
+    resetNotesButton.setTooltip (juce::String (juce::CharPointer_UTF8 ("Devuelve todas las notas editadas a autom" "\xc3\xa1" "tico.")));
+    resetNotesButton.onClick = [this] { graph.resetAllEdits(); };
+    for (auto* b : { &correctionButton, &detectKeyButton, &resetNotesButton })
+        addAndMakeVisible (b);
 
-    setSize (980, 640);
+    mixSlider.setSliderStyle (Slider::LinearHorizontal);
+    mixSlider.setTextBoxStyle (Slider::TextBoxRight, false, 56, 24);
+    sliderAtts.push_back (std::make_unique<SliderAttachment> (p.params, ParamIDs::mix, mixSlider));
+    mixSlider.textFromValueFunction = [] (double v) { return String ((int) std::round (v)) + " %"; };
+    mixSlider.updateText();
+    mixSlider.setTooltip ("Mezcla entre la voz original (0 %) y la corregida (100 %).");
+    addAndMakeVisible (mixSlider);
+    addAndMakeVisible (mixLabel);
+
+    outputSlider.setSliderStyle (Slider::LinearHorizontal);
+    outputSlider.setTextBoxStyle (Slider::TextBoxRight, false, 64, 24);
+    sliderAtts.push_back (std::make_unique<SliderAttachment> (p.params, ParamIDs::output, outputSlider));
+    outputSlider.textFromValueFunction = [] (double v) { return String (v, 1) + " dB"; };
+    outputSlider.setDoubleClickReturnValue (true, 0.0);
+    outputSlider.updateText();
+    outputSlider.setTooltip ("Volumen de salida (doble clic: 0 dB).");
+    addAndMakeVisible (outputSlider);
+    for (auto* sl : { &mixSlider, &outputSlider })
+        sl->setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
+    outputIcon.setInterceptsMouseClicks (false, false);
+    addAndMakeVisible (outputIcon);
+
+    // Deshacer: cada clic empieza una nueva acción
+    addMouseListener (this, true);
+
+    setResizable (true, true);
+    setResizeLimits (1000, 640, 2000, 1300);
+    setSize (processor.uiWidth >= 1000 ? processor.uiWidth : 1220,
+             processor.uiHeight >= 640 ? processor.uiHeight : 740);
+
+    tabs.setSelected (processor.uiTab, false);
+    showPage (processor.uiTab);
+    startTimerHz (10);
 }
 
 AfinadorEditor::~AfinadorEditor()
 {
+    removeMouseListener (this);
     setLookAndFeel (nullptr);
+}
+
+void AfinadorEditor::attachKnob (LabeledKnob& k, const char* id, std::function<String (double)> format)
+{
+    addAndMakeVisible (k);
+    sliderAtts.push_back (std::make_unique<SliderAttachment> (processor.params, id, k.slider));
+    k.slider.textFromValueFunction = std::move (format);
+    k.slider.updateText();
+}
+
+void AfinadorEditor::mouseDown (const MouseEvent&)
+{
+    processor.undoManager.beginNewTransaction();
+}
+
+void AfinadorEditor::timerCallback()
+{
+    undoButton.setEnabled (processor.undoManager.canUndo());
+    redoButton.setEnabled (processor.undoManager.canRedo());
+    resetNotesButton.setEnabled (graph.getNumEdits() > 0);
+    if (statusUntil > 0.0 && Time::getMillisecondCounterHiRes() > statusUntil)
+    {
+        statusUntil = 0.0;
+        statusText.clear();
+        repaint();
+    }
+}
+
+void AfinadorEditor::showPage (int index)
+{
+    processor.uiTab = index;
+    tuneDisplay.setVisible (index == 0);
+    autoVibrato.setVisible (index == 0);
+    autoFormant.setVisible (index == 0);
+    graph.setVisible (index == 1);
+    advanced.setVisible (index == 2);
+    resized();
+    repaint();
+}
+
+void AfinadorEditor::applyPreset (int index)
+{
+    if (index < 0 || index >= (int) std::size (kPresets)) return;
+    const auto& preset = kPresets[index];
+    processor.undoManager.beginNewTransaction ("Preset");
+    auto set = [&] (const char* id, float value)
+    {
+        if (auto* prm = processor.params.getParameter (id))
+        {
+            prm->beginChangeGesture();
+            prm->setValueNotifyingHost (prm->convertTo0to1 (value));
+            prm->endChangeGesture();
+        }
+    };
+    set (ParamIDs::retune, preset.retune);
+    set (ParamIDs::humanize, preset.humanize);
+    set (ParamIDs::vibrato, preset.vibrato);
+    set (ParamIDs::tolerance, preset.tolerance);
+}
+
+void AfinadorEditor::showSettingsMenu()
+{
+    PopupMenu m;
+    m.addItem (1, "Capturar la voz mientras suena", true, processor.captureEnabled.load());
+    m.addItem (2, juce::String (juce::CharPointer_UTF8 ("Borrar la captura (vista gr" "\xc3\xa1" "fica)")));
+    m.addItem (3, "Restablecer todas las notas editadas", ! processor.getNoteEdits().empty());
+    m.addSeparator();
+    m.addItem (4, juce::String (juce::CharPointer_UTF8 ("Mostrar la letra sobre las notas (pr" "\xc3\xb3" "ximamente)")), false, false);
+    m.addSeparator();
+    m.addItem (5, "Afinador " + String (JucePlugin_VersionString) + juce::String (juce::CharPointer_UTF8 (" - c" "\xc3\xb3" "digo abierto (AGPLv3)")), false, false);
+
+    m.showMenuAsync (PopupMenu::Options().withTargetComponent (&settingsButton),
+        [safe = Component::SafePointer<AfinadorEditor> (this)] (int r)
+        {
+            if (safe == nullptr) return;
+            auto& self = *safe;
+            if (r == 1) self.processor.captureEnabled.store (! self.processor.captureEnabled.load());
+            if (r == 2) self.processor.clearCapture();
+            if (r == 3) self.graph.resetAllEdits();
+            self.repaint();
+        });
 }
 
 void AfinadorEditor::paint (Graphics& g)
 {
-    g.fillAll (Palette::background);
-    auto r = getLocalBounds().reduced (12);
-
-    g.setColour (Palette::panel);
-    g.fillRoundedRectangle (r.toFloat(), 14.0f);
+    g.fillAll (Colour (0xff050608));
+    auto frame = getLocalBounds().toFloat().reduced (8.0f);
+    ColourGradient bg (Colour (0xff0e1118), frame.getX(), frame.getY(), Colour (0xff090b0f), frame.getX(), frame.getBottom(), false);
+    g.setGradientFill (bg);
+    g.fillRoundedRectangle (frame, 16.0f);
     g.setColour (Palette::panelLine);
-    g.drawRoundedRectangle (r.toFloat(), 14.0f, 1.0f);
+    g.drawRoundedRectangle (frame, 16.0f, 1.0f);
 
-    // Encabezado: logo de barras + nombre
-    auto header = r.removeFromTop (64).reduced (24, 0);
+    // Logo propio
+    drawLogo (g, headerArea.withTrimmedLeft (28).withWidth (260).toFloat().withSizeKeepingCentre (260.0f, 34.0f));
+
+    // Separadores
+    g.setColour (Palette::panelLine);
+    g.drawHorizontalLine (headerArea.getBottom(), (float) headerArea.getX(), (float) headerArea.getRight());
+    g.drawVerticalLine (sidebarArea.getRight(), (float) sidebarArea.getY(), (float) bottomArea.getBottom());
+    g.drawHorizontalLine (bottomArea.getY(), (float) sidebarArea.getRight(), (float) bottomArea.getRight());
+
+    // Separadores entre perillas del panel izquierdo
+    g.setColour (Palette::panelLine.withAlpha (0.6f));
+    for (auto* k : { &retune, &tolerance })
+        g.drawHorizontalLine (k->getBottom() + 4, (float) sidebarArea.getX() + 30.0f, (float) sidebarArea.getRight() - 30.0f);
+
+
+}
+
+void AfinadorEditor::paintOverChildren (Graphics& g)
+{
+    // El aviso de estado debe quedar por encima de la vista
+    if (statusText.isNotEmpty())
     {
-        const float heights[] = { 0.35f, 0.7f, 1.0f, 0.6f, 0.3f };
-        const float bx = (float) header.getX(), cy = (float) header.getCentreY();
+        g.setFont (Font (FontOptions (14.0f)));
+        const float w = GlyphArrangement::getStringWidth (g.getCurrentFont(), statusText) + 30.0f;
+        auto box = Rectangle<float> (w, 32.0f).withCentre ({ (float) mainArea.getCentreX(), (float) mainArea.getY() + 58.0f });
+        g.setColour (Palette::raised);
+        g.fillRoundedRectangle (box, 8.0f);
+        g.setColour (Palette::accentDim);
+        g.drawRoundedRectangle (box, 8.0f, 1.0f);
         g.setColour (Palette::text);
-        for (int i = 0; i < 5; ++i)
-            g.fillRoundedRectangle (bx + (float) i * 6.0f, cy - 13.0f * heights[i], 3.0f, 26.0f * heights[i], 1.5f);
-        g.setFont (Font (FontOptions (20.0f)).withExtraKerningFactor (0.35f));
-        g.drawText ("AFINADOR", header.withTrimmedLeft (50), Justification::centredLeft);
-
-        g.setFont (Font (FontOptions (12.0f)));
-        g.setColour (processor.isDetectorReady() ? Palette::textDim : Colour (0xffe0a060));
-        g.drawText (processor.isDetectorReady() ? "Detector SwiftF0 activo" : "Detector de respaldo (YIN)",
-                    header, Justification::centredRight);
+        g.drawText (statusText, box, Justification::centred);
     }
-    g.setColour (Palette::panelLine);
-    g.drawHorizontalLine (r.getY(), (float) r.getX(), (float) r.getRight());
-
-    // Secciones
-    auto bottom = getLocalBounds().reduced (12).removeFromBottom (170);
-    g.drawHorizontalLine (bottom.getY(), (float) bottom.getX(), (float) bottom.getRight());
-
-    drawSectionTitle (g, "TONALIDAD", { 40, 96, 160, 20 });
-    drawSectionTitle (g, "ESCALA", { 40, 176, 160, 20 });
 }
 
 void AfinadorEditor::resized()
 {
-    auto r = getLocalBounds().reduced (12);
-    r.removeFromTop (64);
-    auto bottom = r.removeFromBottom (170).reduced (24, 16);
+    processor.uiWidth = getWidth();
+    processor.uiHeight = getHeight();
 
-    auto left = r.removeFromLeft (210).reduced (28, 16);
-    auto right = r.removeFromRight (210).reduced (28, 16);
-    display.setBounds (r.reduced (8, 12));
+    auto r = getLocalBounds().reduced (8);
+    headerArea = r.removeFromTop (78);
+    bottomArea = r.removeFromBottom (66);
+    sidebarArea = r.removeFromLeft (210);
+    mainArea = r;
+    bottomArea = bottomArea.withTrimmedLeft (sidebarArea.getWidth());
+    sidebarArea = sidebarArea.withBottom (bottomArea.getBottom());
 
-    keyBox.setBounds (40, 120, 150, 36);
-    scaleBox.setBounds (40, 200, 150, 36);
-    retune.setBounds (left.withTrimmedTop (190).withHeight (150));
+    // Encabezado
+    auto h = headerArea.reduced (24, 16);
+    tabs.setBounds (Rectangle<int> (jmin (400, getWidth() / 3), 46).withCentre (headerArea.getCentre()));
+    settingsButton.setBounds (h.removeFromRight (44));
+    h.removeFromRight (12);
+    presetBox.setBounds (h.removeFromRight (200));
+    h.removeFromRight (16);
+    redoButton.setBounds (h.removeFromRight (40));
+    h.removeFromRight (6);
+    undoButton.setBounds (h.removeFromRight (40));
 
-    humanize.setBounds (right.removeFromTop (175));
-    vibrato.setBounds (right.removeFromTop (175));
+    // Panel izquierdo
+    auto s = sidebarArea.reduced (22, 18);
+    const int knobH = jlimit (130, 175, (s.getHeight() - 170) / 3);
+    retune.setBounds (s.removeFromTop (knobH));
+    s.removeFromTop (10);
+    tolerance.setBounds (s.removeFromTop (knobH));
+    s.removeFromTop (10);
+    humanize.setBounds (s.removeFromTop (knobH));
+    s.removeFromTop (8);
+    keyLabel.setBounds (s.removeFromTop (22));
+    keyBox.setBounds (s.removeFromTop (38));
+    s.removeFromTop (12);
+    scaleLabel.setBounds (s.removeFromTop (22));
+    scaleBox.setBounds (s.removeFromTop (38));
 
-    const int w = bottom.getWidth() / 3;
-    tolerance.setBounds (bottom.removeFromLeft (w).withSizeKeepingCentre (140, 138));
-    formant.setBounds (bottom.removeFromLeft (w).withSizeKeepingCentre (140, 138));
-    mix.setBounds (bottom.withSizeKeepingCentre (140, 138));
+    // Páginas
+    graph.setBounds (mainArea);
+    advanced.setBounds (mainArea);
+    auto autoArea = mainArea;
+    auto rightCol = autoArea.removeFromRight (200).reduced (24, 30);
+    tuneDisplay.setBounds (autoArea.reduced (10));
+    autoVibrato.setBounds (rightCol.removeFromTop (rightCol.getHeight() / 2).withSizeKeepingCentre (150, 170));
+    autoFormant.setBounds (rightCol.withSizeKeepingCentre (150, 170));
+
+    // Barra inferior
+    auto b = bottomArea.reduced (24, 13);
+    correctionButton.setBounds (b.removeFromLeft (130));
+    b.removeFromLeft (10);
+    detectKeyButton.setBounds (b.removeFromLeft (170));
+    b.removeFromLeft (10);
+    resetNotesButton.setBounds (b.removeFromLeft (160));
+    b.removeFromLeft (30);
+    outputSlider.setBounds (b.removeFromRight (190));
+    outputIcon.setBounds (b.removeFromRight (40));
+    b.removeFromRight (30);
+    mixLabel.setBounds (b.removeFromLeft (60));
+    mixSlider.setBounds (b.withWidth (jmin (b.getWidth(), 320)));
 }
