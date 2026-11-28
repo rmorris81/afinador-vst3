@@ -34,7 +34,7 @@ El plugin analiza medio segundo por adelantado, así que informa una latencia de
    ```
 4. En Cubase: **Studio > VST Plug-in Manager**, actualiza la lista y busca *Afinador* en la categoría *Pitch Shift*.
 
-Funciona en Mac con Apple Silicon e Intel (binario universal, macOS 11 o superior).
+Funciona en Mac con Apple Silicon e Intel (binario universal, macOS 13.3 o superior).
 
 ## Compilar
 

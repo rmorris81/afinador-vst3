@@ -20,6 +20,8 @@ cp "$TMP"/x/build/native/include/* "$DEST/include/"
 LIB="$DEST/lib/libonnxruntime.${VER}.dylib"
 lipo -create "$TMP/x/runtimes/osx-arm64/native/libonnxruntime.dylib" \
              "$TMP/x/runtimes/osx-x64/native/libonnxruntime.dylib" -output "$LIB"
+# lipo deja la librería sin firma; JUCE firma el bundle y exige sub-componentes firmados
+codesign --force -s - "$LIB"
 lipo -info "$LIB"
 otool -D "$LIB"
 echo "ONNX Runtime listo en $DEST"

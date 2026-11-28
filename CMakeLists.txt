@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
 
 if(APPLE)
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "macOS mínimo")
+    # ONNX Runtime 1.20 requiere macOS 13.3 o superior
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "macOS mínimo")
     if(NOT CMAKE_OSX_ARCHITECTURES)
         set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Binario universal")
     endif()
