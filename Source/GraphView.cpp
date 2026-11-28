@@ -338,7 +338,7 @@ Rectangle<float> GraphView::noteRect (const DetectedNote& n) const
     return { x0, yForMidi (n.target) - h * 0.5f, jmax (3.0f, x1 - x0), h };
 }
 
-int GraphView::noteAt (Point<float> p) const
+int GraphView::noteAt (juce::Point<float> p) const
 {
     for (int i = (int) notes.size() - 1; i >= 0; --i)
     {
