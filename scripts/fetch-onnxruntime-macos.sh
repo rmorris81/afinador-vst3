@@ -11,8 +11,13 @@ trap 'rm -rf "$TMP"' EXIT
 
 AUTH=()
 if [ -n "${GITHUB_TOKEN:-}" ]; then AUTH=(-H "Authorization: Bearer ${GITHUB_TOKEN}"); fi
-curl -fsSL --retry 3 ${AUTH[@]+"${AUTH[@]}"} -H "Accept: application/vnd.github+json" \
-    "https://api.github.com/repos/microsoft/onnxruntime/releases/tags/v${VER}" -o "$TMP/release.json"
+api() { curl -fsSL --retry 3 ${AUTH[@]+"${AUTH[@]}"} -H "Accept: application/vnd.github+json" "https://api.github.com/repos/microsoft/onnxruntime/$1" -o "$TMP/release.json"; }
+if ! api "releases/tags/v${VER}"; then
+    echo "No encontré el release v${VER}; uso el último publicado"
+    api "releases/latest"
+fi
+VER=$(python3 -c "import json;print(json.load(open('$TMP/release.json'))['tag_name'].lstrip('v'))")
+echo "ONNX Runtime ${VER}"
 URLS=$(python3 -c "
 import json,sys
 r=json.load(open('$TMP/release.json'))

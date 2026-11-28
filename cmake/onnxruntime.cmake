@@ -8,8 +8,9 @@ set(AFINADOR_ORT_VERSION "1.20.1")
 set(AFINADOR_ONNXRUNTIME_DIR "" CACHE PATH "Carpeta de ONNX Runtime (include/ y lib/)")
 
 if(NOT AFINADOR_ONNXRUNTIME_DIR AND APPLE)
-    set(_ort_dest "${CMAKE_BINARY_DIR}/onnxruntime-${AFINADOR_ORT_VERSION}")
-    if(NOT EXISTS "${_ort_dest}/lib/libonnxruntime.${AFINADOR_ORT_VERSION}.dylib")
+    set(_ort_dest "${CMAKE_BINARY_DIR}/onnxruntime")
+    file(GLOB _ort_found "${_ort_dest}/lib/libonnxruntime.*.*.*.dylib")
+    if(NOT _ort_found)
         execute_process(
             COMMAND bash "${CMAKE_CURRENT_LIST_DIR}/../scripts/fetch-onnxruntime-macos.sh" ${AFINADOR_ORT_VERSION} "${_ort_dest}"
             RESULT_VARIABLE _ort_res)
@@ -22,7 +23,9 @@ endif()
 
 if(AFINADOR_ONNXRUNTIME_DIR)
     if(APPLE)
-        set(_ort_lib "${AFINADOR_ONNXRUNTIME_DIR}/lib/libonnxruntime.${AFINADOR_ORT_VERSION}.dylib")
+        # El nombre lleva la versión (libonnxruntime.1.x.y.dylib) y debe conservarse en el bundle
+        file(GLOB _ort_lib "${AFINADOR_ONNXRUNTIME_DIR}/lib/libonnxruntime.*.*.*.dylib")
+        list(GET _ort_lib 0 _ort_lib)
     elseif(WIN32)
         set(_ort_lib "${AFINADOR_ONNXRUNTIME_DIR}/lib/onnxruntime.lib")
     else()
