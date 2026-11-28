@@ -238,11 +238,35 @@ bool PitchAnalyzer::runModel (const float* audio, int numSamples, std::vector<fl
 
         auto outputs = model->session->Run (Ort::RunOptions { nullptr }, inNames, inputs.data(), inputs.size(), outNames, 2);
 
-        const auto n = (size_t) outputs[0].GetTensorTypeAndShapeInfo().GetElementCount();
-        const float* p = outputs[0].GetTensorData<float>();
+        // El modelo entrega el tono en double y la confianza en float
+        const auto n = (size_t) outputs[1].GetTensorTypeAndShapeInfo().GetElementCount();
+        const auto pitchType = outputs[0].GetTensorTypeAndShapeInfo().GetElementType();
+        pitch.resize (n);
+        if (pitchType == ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE)
+        {
+            const double* p = outputs[0].GetTensorData<double>();
+            for (size_t i = 0; i < n; ++i) pitch[i] = (float) p[i];
+        }
+        else
+        {
+            const float* p = outputs[0].GetTensorData<float>();
+            std::copy_n (p, n, pitch.begin());
+        }
         const float* c = outputs[1].GetTensorData<float>();
-        pitch.assign (p, p + n);
         conf.assign (c, c + n);
+
+        // Igual que la referencia: en cuadros casi en silencio el modelo inventa tonos
+        for (size_t f = 0; f < n; ++f)
+        {
+            const auto begin = f * (size_t) kHop;
+            if (begin + (size_t) kHop > (size_t) numSamples)
+                break;
+            float peak = 0.0f;
+            for (size_t i = begin; i < begin + (size_t) kHop; ++i)
+                peak = std::max (peak, std::abs (audio[i]));
+            if (peak < 1.0e-3f)
+                conf[f] = 0.0f;
+        }
         return true;
     }
     catch (const std::exception& e)
