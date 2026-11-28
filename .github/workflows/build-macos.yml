@@ -3,8 +3,12 @@ name: Compilar macOS
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   macos:
@@ -64,3 +68,13 @@ jobs:
         with:
           name: Afinador-macOS
           path: Afinador-macOS.zip
+
+      - name: Publicar versión (solo con etiqueta v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" Afinador-macOS.zip \
+            --repo "$GITHUB_REPOSITORY" --prerelease \
+            --title "Afinador $GITHUB_REF_NAME (prueba)" \
+            --notes "Versión de prueba para macOS 13.3 o superior (Apple Silicon e Intel). Instrucciones de instalación en el README."
