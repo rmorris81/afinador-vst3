@@ -8,7 +8,7 @@ if(APPLE)
     endif()
 endif()
 
-project(Afinador VERSION 0.1.0 LANGUAGES C CXX)
+project(Afinador VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -74,7 +74,9 @@ target_sources(Afinador PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
     Source/PitchAnalyzer.cpp
-    Source/LookAndFeel.cpp)
+    Source/LookAndFeel.cpp
+    Source/Widgets.cpp
+    Source/GraphView.cpp)
 
 target_compile_definitions(Afinador PUBLIC
     JUCE_WEB_BROWSER=0
@@ -104,5 +106,14 @@ if(AFINADOR_BUILD_TESTS)
     target_link_libraries(afinador_render PRIVATE Afinador juce::juce_audio_formats juce::juce_audio_utils)
     if(AFINADOR_ORT_LIB)
         set_target_properties(afinador_render PROPERTIES BUILD_RPATH "${AFINADOR_ONNXRUNTIME_DIR}/lib")
+    endif()
+
+    # Capturas de pantalla de la interfaz
+    juce_add_console_app(afinador_snapshot PRODUCT_NAME "afinador_snapshot")
+    target_sources(afinador_snapshot PRIVATE tests/snapshot.cpp)
+    target_compile_definitions(afinador_snapshot PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(afinador_snapshot PRIVATE Afinador signalsmith-stretch juce::juce_audio_formats juce::juce_audio_utils)
+    if(AFINADOR_ORT_LIB)
+        set_target_properties(afinador_snapshot PROPERTIES BUILD_RPATH "${AFINADOR_ONNXRUNTIME_DIR}/lib")
     endif()
 endif()

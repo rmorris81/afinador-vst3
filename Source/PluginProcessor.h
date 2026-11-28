@@ -5,6 +5,7 @@
 #include <signalsmith-stretch/signalsmith-stretch.h>
 #include "PitchAnalyzer.h"
 #include "Corrector.h"
+#include "Timeline.h"
 
 namespace ParamIDs
 {
@@ -16,7 +17,13 @@ namespace ParamIDs
     inline constexpr auto tolerance = "tolerance";
     inline constexpr auto formant = "formant";
     inline constexpr auto mix = "mix";
+    inline constexpr auto output = "output";
+    inline constexpr auto active = "active";
+    inline constexpr auto sensitivity = "sensitivity";
 }
+
+inline const juce::StringArray kKeyNames { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+inline const juce::StringArray kScaleNames { "Cromatica", "Mayor", "Menor", "Pentatonica mayor", "Pentatonica menor", "Blues" };
 
 class AfinadorProcessor : public juce::AudioProcessor
 {
@@ -48,7 +55,25 @@ public:
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
+    juce::UndoManager undoManager;
     juce::AudioProcessorValueTreeState params;
+
+    // ----- Vista gráfica -----
+    Timeline timeline;
+    std::atomic<bool> captureEnabled { true };
+    std::atomic<double> hostSeconds { 0.0 };   // posición del DAW (lo que se escucha)
+    std::atomic<bool> hostPlaying { false };
+    std::atomic<double> hostBpm { 120.0 };
+    std::atomic<int> hostSigNum { 4 }, hostSigDen { 4 };
+
+    // Ediciones de notas (solo hilo de la interfaz). Se guardan con el proyecto.
+    const std::vector<NoteEdit>& getNoteEdits() const { return noteEdits; }
+    void setNoteEdits (std::vector<NoteEdit>);   // reemplaza todo y actualiza 'timeline.target'
+    void clearCapture();
+
+    // Estado de la interfaz que se recuerda con el proyecto
+    int uiTab = 1;
+    int uiWidth = 0, uiHeight = 0;
 
     // ----- Datos para la interfaz (escritos por el hilo de audio) -----
     static constexpr int kHistory = 512;
@@ -63,6 +88,19 @@ public:
 private:
     CorrectorSettings readSettings() const;
     float shiftForFrame (int64_t frame, const CorrectorSettings& s);
+    void trackHost (int numSamples, const float* mono);
+
+    std::vector<NoteEdit> noteEdits;
+
+    // Por cada cuadro del detector: a qué cuadro de la línea de tiempo del DAW corresponde
+    // (-1 si el DAW no estaba reproduciendo) y su volumen
+    static constexpr int kFrameRing = 8192;
+    std::array<int, kFrameRing> frameToTimeline {};
+    std::array<float, kFrameRing> frameLevel {};
+    int64_t levelFrame = 0;
+    double levelAcc = 0.0;
+    int levelCount = 0;
+    juce::SmoothedValue<float> outputGain;
 
     PitchAnalyzer analyzer;
     Corrector corrector;
@@ -85,6 +123,8 @@ private:
     std::atomic<float>* pRetune = nullptr; std::atomic<float>* pHumanize = nullptr;
     std::atomic<float>* pVibrato = nullptr; std::atomic<float>* pTolerance = nullptr;
     std::atomic<float>* pFormant = nullptr; std::atomic<float>* pMix = nullptr;
+    std::atomic<float>* pOutput = nullptr; std::atomic<float>* pActive = nullptr;
+    std::atomic<float>* pSensitivity = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AfinadorProcessor)
 };

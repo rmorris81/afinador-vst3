@@ -13,7 +13,7 @@ AfinadorProcessor::AfinadorProcessor()
     : AudioProcessor (BusesProperties()
                         .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                         .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      params (*this, nullptr, "Afinador", createLayout())
+      params (*this, &undoManager, "Afinador", createLayout())
 {
     pKey = params.getRawParameterValue (ParamIDs::key);
     pScale = params.getRawParameterValue (ParamIDs::scale);
@@ -23,6 +23,10 @@ AfinadorProcessor::AfinadorProcessor()
     pTolerance = params.getRawParameterValue (ParamIDs::tolerance);
     pFormant = params.getRawParameterValue (ParamIDs::formant);
     pMix = params.getRawParameterValue (ParamIDs::mix);
+    pOutput = params.getRawParameterValue (ParamIDs::output);
+    pActive = params.getRawParameterValue (ParamIDs::active);
+    pSensitivity = params.getRawParameterValue (ParamIDs::sensitivity);
+    frameToTimeline.fill (-1);
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout AfinadorProcessor::createLayout()
@@ -31,9 +35,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout AfinadorProcessor::createLay
     AudioProcessorValueTreeState::ParameterLayout layout;
 
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::key, 1 }, "Tonalidad",
-        StringArray { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, 0));
+        kKeyNames, 0));
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::scale, 1 }, "Escala",
-        StringArray { "Cromatica", "Mayor", "Menor" }, 0));
+        kScaleNames, 0));
 
     NormalisableRange<float> retuneRange (0.0f, 400.0f, 0.1f);
     retuneRange.setSkewForCentre (40.0f);
@@ -49,6 +53,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout AfinadorProcessor::createLay
         NormalisableRange<float> (-12.0f, 12.0f, 0.01f), 0.0f, AudioParameterFloatAttributes().withLabel ("st")));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::mix, 1 }, "Mezcla",
         NormalisableRange<float> (0.0f, 100.0f, 0.1f), 100.0f, AudioParameterFloatAttributes().withLabel ("%")));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::output, 1 }, "Salida",
+        NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f, AudioParameterFloatAttributes().withLabel ("dB")));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::active, 1 }, "Correccion activa", true));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { ParamIDs::sensitivity, 1 }, "Umbral de voz",
+        NormalisableRange<float> (50.0f, 95.0f, 0.1f), 80.0f, AudioParameterFloatAttributes().withLabel ("%")));
     return layout;
 }
 
@@ -71,6 +80,11 @@ void AfinadorProcessor::prepareToPlay (double newSampleRate, int samplesPerBlock
     shiftRing.fill (0.0f);
     nextFrame = 0;
     samplePosition = 0;
+    frameToTimeline.fill (-1);
+    frameLevel.fill (0.0f);
+    levelFrame = 0; levelAcc = 0.0; levelCount = 0;
+    outputGain.reset (sampleRate, 0.05);
+    outputGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (pOutput->load()));
 
     stretch.presetDefault (channels, (float) sampleRate);
     stretch.setTransposeSemitones (0.0f);
@@ -102,6 +116,7 @@ CorrectorSettings AfinadorProcessor::readSettings() const
     s.humanize = pHumanize->load() * 0.01f;
     s.vibrato = pVibrato->load() * 0.01f;
     s.toleranceCents = pTolerance->load();
+    s.confidenceThreshold = pSensitivity->load() * 0.01f;
     return s;
 }
 
@@ -114,7 +129,17 @@ float AfinadorProcessor::shiftForFrame (int64_t frame, const CorrectorSettings& 
         if (nextFrame < 0 || ! analyzer.getFrame (nextFrame, hz, conf))
             hz = conf = 0.0f;
 
-        const float shift = corrector.process (hz, conf, s, (float) PitchAnalyzer::kFrameSeconds);
+        // Cuadro de la canción al que pertenece este cuadro (si el DAW estaba reproduciendo)
+        const auto ringIdx = (size_t) (nextFrame % kFrameRing);
+        const int tl = (nextFrame >= 0 && nextFrame < levelFrame) ? frameToTimeline[ringIdx] : -1;
+        const float forced = tl >= 0 ? timeline.targetAt (tl) : 0.0f;
+
+        const float shift = corrector.process (hz, conf, s, (float) PitchAnalyzer::kFrameSeconds, forced);
+        if (tl >= 0 && captureEnabled.load (std::memory_order_relaxed))
+        {
+            const float det = corrector.lastDetectedMidi;
+            timeline.write (tl, det, det > 0.0f ? det + shift : 0.0f, frameLevel[ringIdx]);
+        }
        #if AFINADOR_DEBUG_FRAMES
         if (nextFrame % 25 == 0)
             std::fprintf (stderr, "f=%lld avail=%lld hz=%.1f conf=%.2f shift=%.3f\n", (long long) nextFrame,
@@ -170,6 +195,7 @@ void AfinadorProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     if (channels > 1)
         juce::FloatVectorOperations::multiply (mono, 1.0f / (float) channels, numSamples);
     analyzer.pushAudio (mono, numSamples);
+    trackHost (numSamples, mono);
 
     // 2. Retardo fijo para que el análisis vaya por delante del audio que se corrige
     for (int c = 0; c < channels; ++c)
@@ -205,7 +231,8 @@ void AfinadorProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         const float frac = (float) (framePos - (double) f0);
         const float s0 = shiftForFrame (f0, settings);
         const float s1 = shiftForFrame (f0 + 1, settings);
-        stretch.setTransposeSemitones (s0 + frac * (s1 - s0), 8000.0f / (float) sampleRate);
+        const bool active = pActive->load() > 0.5f;
+        stretch.setTransposeSemitones (active ? s0 + frac * (s1 - s0) : 0.0f, 8000.0f / (float) sampleRate);
 
         for (int c = 0; c < channels; ++c)
         {
@@ -229,23 +256,207 @@ void AfinadorProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             out[i] = wet * out[i] + (1.0f - wet) * d;
         }
     }
+    outputGain.setTargetValue (juce::Decibels::decibelsToGain (pOutput->load()));
+    if (outputGain.isSmoothing())
+    {
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float g = outputGain.getNextValue();
+            for (int c = 0; c < channels; ++c)
+                buffer.getWritePointer (c)[i] *= g;
+        }
+    }
+    else if (std::abs (outputGain.getTargetValue() - 1.0f) > 1.0e-6f)
+    {
+        for (int c = 0; c < channels; ++c)
+            buffer.applyGain (c, 0, numSamples, outputGain.getTargetValue());
+    }
     for (int c = channels; c < buffer.getNumChannels(); ++c)
         buffer.clear (c, 0, numSamples);
 
     samplePosition += numSamples;
 }
 
+void AfinadorProcessor::trackHost (int numSamples, const float* mono)
+{
+    bool playing = false, havePosition = false;
+    double position = 0.0;   // en muestras desde el inicio del proyecto
+    if (auto* ph = getPlayHead())
+    {
+        if (auto pos = ph->getPosition())
+        {
+            if (auto samples = pos->getTimeInSamples())
+            {
+                position = (double) *samples;
+                havePosition = true;
+            }
+            else if (auto secs = pos->getTimeInSeconds())
+            {
+                position = *secs * sampleRate;
+                havePosition = true;
+            }
+            playing = havePosition && (pos->getIsPlaying() || pos->getIsRecording());
+            if (auto bpm = pos->getBpm()) hostBpm.store (*bpm);
+            if (auto sig = pos->getTimeSignature())
+            {
+                hostSigNum.store (juce::jmax (1, sig->numerator));
+                hostSigDen.store (juce::jmax (1, sig->denominator));
+            }
+        }
+    }
+    // El DAW informa la posición de lo que se escucha (ya compensada por la latencia del
+    // plugin), así que el audio que entra ahora corresponde a 'latencia' muestras más adelante
+    double inputOffset = havePosition ? (double) getLatencySamples() : 0.0;
+    if (! havePosition && wrapperType == wrapperType_Standalone)
+    {
+        // Sin DAW: el reloj es el propio audio que entra (micrófono)
+        position = (double) samplePosition;
+        playing = true;
+    }
+    hostPlaying.store (playing);
+    if (playing)
+        hostSeconds.store (position / sampleRate);
+    position += inputOffset;
+
+    // Volumen por cuadro y posición de cada cuadro del detector en la canción
+    for (int i = 0; i < numSamples; ++i)
+    {
+        levelAcc += (double) mono[i] * (double) mono[i];
+        ++levelCount;
+        if ((double) (samplePosition + i + 1) >= (double) (levelFrame + 1) * samplesPerFrame)
+        {
+            const auto idx = (size_t) (levelFrame % kFrameRing);
+            frameLevel[idx] = (float) std::sqrt (levelAcc / (double) juce::jmax (1, levelCount));
+            const double frameStart = (double) levelFrame * samplesPerFrame;
+            frameToTimeline[idx] = playing
+                ? (int) std::llround ((position + (frameStart - (double) samplePosition)) / sampleRate / Timeline::kFrameSeconds)
+                : -1;
+            ++levelFrame;
+            levelAcc = 0.0;
+            levelCount = 0;
+        }
+    }
+}
+
+void AfinadorProcessor::setNoteEdits (std::vector<NoteEdit> edits)
+{
+    noteEdits = std::move (edits);
+    timeline.clearTargets();
+    for (const auto& e : noteEdits)
+        timeline.setTarget (e.start, e.end, e.midi);
+}
+
+void AfinadorProcessor::clearCapture()
+{
+    timeline.clearCapture();
+}
+
+namespace
+{
+    juce::String packFloats (const std::atomic<float>* data, int count)
+    {
+        juce::MemoryOutputStream raw;
+        {
+            juce::GZIPCompressorOutputStream gz (raw, 6);
+            for (int i = 0; i < count; ++i)
+                gz.writeFloat (data[i].load (std::memory_order_relaxed));
+        }
+        return raw.getMemoryBlock().toBase64Encoding();
+    }
+
+    void unpackFloats (const juce::String& text, std::atomic<float>* data, int maxCount)
+    {
+        juce::MemoryBlock block;
+        if (! block.fromBase64Encoding (text))
+            return;
+        juce::MemoryInputStream in (block, false);
+        juce::GZIPDecompressorInputStream gz (in);
+        for (int i = 0; i < maxCount && ! gz.isExhausted(); ++i)
+            data[i].store (gz.readFloat(), std::memory_order_relaxed);
+    }
+}
+
 void AfinadorProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
+    juce::XmlElement root ("AfinadorState");
+    root.setAttribute ("version", 2);
     if (auto xml = params.copyState().createXml())
-        copyXmlToBinary (*xml, destData);
+        root.addChildElement (xml.release());
+
+    auto* edits = root.createNewChildElement ("Ediciones");
+    for (const auto& e : noteEdits)
+    {
+        auto* n = edits->createNewChildElement ("Nota");
+        n->setAttribute ("inicio", e.start);
+        n->setAttribute ("fin", e.end);
+        n->setAttribute ("midi", (double) e.midi);
+    }
+
+    const int len = timeline.length.load();
+    auto* cap = root.createNewChildElement ("Captura");
+    cap->setAttribute ("largo", len);
+    cap->setAttribute ("activa", captureEnabled.load());
+    if (len > 0)
+    {
+        cap->setAttribute ("detectado", packFloats (timeline.detected.get(), len));
+        cap->setAttribute ("corregido", packFloats (timeline.corrected.get(), len));
+        cap->setAttribute ("volumen", packFloats (timeline.level.get(), len));
+    }
+
+    auto* ui = root.createNewChildElement ("Interfaz");
+    ui->setAttribute ("pestana", uiTab);
+    ui->setAttribute ("ancho", uiWidth);
+    ui->setAttribute ("alto", uiHeight);
+
+    copyXmlToBinary (root, destData);
 }
 
 void AfinadorProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
-    if (auto xml = getXmlFromBinary (data, sizeInBytes))
-        if (xml->hasTagName (params.state.getType()))
-            params.replaceState (juce::ValueTree::fromXml (*xml));
+    auto xml = getXmlFromBinary (data, sizeInBytes);
+    if (xml == nullptr)
+        return;
+
+    // Formato de la v0.1: solo parámetros
+    if (xml->hasTagName (params.state.getType()))
+    {
+        params.replaceState (juce::ValueTree::fromXml (*xml));
+        return;
+    }
+    if (! xml->hasTagName ("AfinadorState"))
+        return;
+
+    if (auto* p = xml->getChildByName (params.state.getType()))
+        params.replaceState (juce::ValueTree::fromXml (*p));
+
+    std::vector<NoteEdit> edits;
+    if (auto* e = xml->getChildByName ("Ediciones"))
+        for (auto* n : e->getChildWithTagNameIterator ("Nota"))
+            edits.push_back ({ n->getIntAttribute ("inicio"), n->getIntAttribute ("fin"), (float) n->getDoubleAttribute ("midi") });
+    setNoteEdits (std::move (edits));
+
+    if (auto* cap = xml->getChildByName ("Captura"))
+    {
+        timeline.clearCapture();
+        const int len = juce::jlimit (0, Timeline::kMaxFrames, cap->getIntAttribute ("largo"));
+        captureEnabled.store (cap->getBoolAttribute ("activa", true));
+        if (len > 0)
+        {
+            unpackFloats (cap->getStringAttribute ("detectado"), timeline.detected.get(), len);
+            unpackFloats (cap->getStringAttribute ("corregido"), timeline.corrected.get(), len);
+            unpackFloats (cap->getStringAttribute ("volumen"), timeline.level.get(), len);
+            timeline.length.store (len);
+            timeline.version.fetch_add (1);
+        }
+    }
+
+    if (auto* ui = xml->getChildByName ("Interfaz"))
+    {
+        uiTab = juce::jlimit (0, 2, ui->getIntAttribute ("pestana", 1));
+        uiWidth = ui->getIntAttribute ("ancho");
+        uiHeight = ui->getIntAttribute ("alto");
+    }
+    undoManager.clearUndoHistory();
 }
 
 juce::AudioProcessorEditor* AfinadorProcessor::createEditor()
