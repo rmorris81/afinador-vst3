@@ -1,0 +1,64 @@
+name: Compilar macOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Caché de dependencias
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
+
+      - name: Configurar (binario universal arm64 + x86_64)
+        run: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DAFINADOR_BUILD_TESTS=ON
+
+      - name: Compilar
+        run: cmake --build build --config Release --target Afinador_VST3 Afinador_Standalone afinador_render -- -quiet
+
+      - name: Firmar (ad hoc) y empaquetar
+        run: |
+          set -e
+          ART=build/Afinador_artefacts/Release
+          mkdir -p dist
+          cp -R "$ART/VST3/Afinador.vst3" dist/
+          cp -R "$ART/Standalone/Afinador.app" dist/
+          codesign --force --deep -s - dist/Afinador.vst3
+          codesign --force --deep -s - dist/Afinador.app
+          lipo -info dist/Afinador.vst3/Contents/MacOS/Afinador
+          otool -L dist/Afinador.vst3/Contents/MacOS/Afinador | grep -i onnx
+          ls dist/Afinador.vst3/Contents/Frameworks
+          cp LICENSE THIRD_PARTY.md dist/
+          cp README.md dist/LEEME.md
+          (cd dist && zip -qry ../Afinador-macOS.zip .)
+
+      - name: Prueba fuera de línea
+        run: |
+          set -e
+          RENDER=$(find build -path '*Release*' -name afinador_render -type f -perm -u+x | head -1)
+          python3 - <<'PY'
+          import math, struct, wave
+          sr = 44100
+          with wave.open("tono.wav", "wb") as w:
+              w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr)
+              # 2 s de un La desafinado (+35 cents) con armónicos
+              f = 440 * 2 ** (35 / 1200)
+              frames = b"".join(struct.pack("<h", int(8000 * sum(math.sin(2*math.pi*f*k*n/sr)/k for k in (1,2,3)))) for n in range(2*sr))
+              w.writeframes(frames)
+          PY
+          "$RENDER" "$PWD/tono.wav" "$PWD/corregido.wav"
+          ls -l corregido.wav
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Afinador-macOS
+          path: Afinador-macOS.zip
